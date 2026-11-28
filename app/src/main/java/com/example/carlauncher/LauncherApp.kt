@@ -22,6 +22,29 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import android.media.AudioManager
+import android.media.ToneGenerator
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Text
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.CompositingStrategy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import androidx.core.content.edit
 import kotlinx.coroutines.delay
 
@@ -66,6 +89,7 @@ private val FrameShape = RoundedCornerShape(28.dp)
 fun LauncherApp() {
     val ctx = LocalContext.current
     val state = rememberLauncherState()
+    var showBoot by remember { mutableStateOf(!BootState.played) }
 
     val style = DashboardStyles.byId(state.styleId)
     val theme = remember(state.carId, state.night) {
@@ -124,32 +148,161 @@ fun LauncherApp() {
                 .shadow(24.dp, FrameShape, ambientColor = theme.glow, spotColor = theme.glow)
                 .clip(FrameShape)
                 .background(theme.background)
-                .then(background)                       // <- style specific background
+                .then(background)
                 .border(BorderStroke(2.dp, theme.glow), FrameShape)
                 .padding(18.dp)
         ) {
-            if (state.showApps) {
-                AppDrawer(
-                    theme = theme,
-                    title = if (state.pickRadio) "Choose your radio app" else "All apps",
-                    onPick = if (state.pickRadio) { pkg ->
-                        state.saveRadioPackage(pkg)
-                        state.closeOverlays()
-                        ctx.packageManager.getLaunchIntentForPackage(pkg)?.let { ctx.startSafely(it) }
-                    } else null,
-                    onClose = state::closeOverlays
-                )
-            } else {
-                style.Content(theme, env)               // <- style specific layout
-
-                if (state.showSettings) {
-                    SettingsPopup(
+            if (!showBoot) {
+                if (state.showApps) {
+                    AppDrawer(
                         theme = theme,
-                        state = state,
-                        onClose = state::closeSettings,
-                        modifier = Modifier.align(Alignment.TopEnd).padding(top = 64.dp, end = 10.dp)
+                        title = if (state.pickRadio) "Choose your radio app" else "All apps",
+                        onPick = if (state.pickRadio) { pkg ->
+                            state.saveRadioPackage(pkg)
+                            state.closeOverlays()
+                            ctx.packageManager.getLaunchIntentForPackage(pkg)?.let { ctx.startSafely(it) }
+                        } else null,
+                        onClose = state::closeOverlays
                     )
+                } else {
+                    style.Content(theme, env)
+
+                    if (state.showSettings) {
+                        SettingsPopup(
+                            theme = theme,
+                            state = state,
+                            onClose = state::closeSettings,
+                            modifier = Modifier.align(Alignment.TopEnd).padding(top = 64.dp, end = 10.dp)
+                        )
+                    }
                 }
+            }
+
+            if (showBoot) {
+                BootIntro(theme, state.ownerName) { showBoot = false }
+            }
+        }
+    }
+}
+/* ---------------- BOOT INTRO ---------------- */
+
+// Plays only once per app process, so returning to Home later doesn't replay it
+object BootState { var played = false }
+
+@Composable
+fun BootIntro(theme: CarTheme, ownerName: String, onFinished: () -> Unit) {
+    val carX = remember { Animatable(-1.3f) }
+    val textX = remember { Animatable(1.3f) }
+    val textAlpha = remember { Animatable(0f) }
+    val glow = remember { Animatable(0f) }
+    val fade = remember { Animatable(1f) }
+    var finished by remember { mutableStateOf(false) }
+
+    fun finish() {
+        if (!finished) { finished = true; BootState.played = true; onFinished() }
+    }
+
+    LaunchedEffect(Unit) {
+        // Create the tone generator off the main thread
+        val tone = withContext(Dispatchers.Default) {
+            try { ToneGenerator(AudioManager.STREAM_MUSIC, 60) } catch (_: Exception) { null }
+        }
+        try {
+            // Warm-up: let the first frames upload the car image to the GPU
+            withFrameNanos { }
+            withFrameNanos { }
+
+            launch(Dispatchers.Default) { tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 150) }
+            launch { glow.animateTo(1f, tween(2200)) }
+            launch { carX.animateTo(0f, tween(2200, easing = FastOutSlowInEasing)) }
+            delay(1500)
+
+            launch { textAlpha.animateTo(1f, tween(600)) }
+            launch { textX.animateTo(0f, tween(900, easing = FastOutSlowInEasing)) }
+            delay(700)
+            launch(Dispatchers.Default) { tone?.startTone(ToneGenerator.TONE_PROP_ACK, 200) }
+            delay(1800)
+
+            fade.animateTo(0f, tween(500))
+            finish()
+        } finally {
+            tone?.release()
+        }
+    }
+
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                alpha = fade.value
+                // fade each element directly, no offscreen buffer
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            }
+            .background(theme.background)
+            .pointerInput(Unit) { detectTapGestures(onTap = { finish() }) }
+    ) {
+        val widthPx = constraints.maxWidth.toFloat()
+        val carHeight = maxHeight * 0.38f
+
+        // Glow: brush is built once, only the layer alpha animates
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = glow.value }
+                .drawWithCache {
+                    val brush = Brush.radialGradient(
+                        listOf(theme.accent.copy(alpha = 0.35f), Color.Transparent),
+                        center = Offset(size.width / 2f, size.height * 0.45f),
+                        radius = size.width * 0.5f
+                    )
+                    onDrawBehind { drawRect(brush) }
+                }
+        )
+
+        Column(
+            Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Image(
+                painter = painterResource(theme.carImage),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth(0.45f)
+                    .height(carHeight)
+                    .graphicsLayer { translationX = carX.value * widthPx }
+            )
+
+            Box(
+                Modifier
+                    .fillMaxWidth(0.6f)
+                    .height(3.dp)
+                    .graphicsLayer { alpha = glow.value }
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color.Transparent, theme.accent, Color.Transparent)
+                        )
+                    )
+            )
+
+            Spacer(Modifier.height(22.dp))
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.graphicsLayer {
+                    translationX = textX.value * widthPx
+                    alpha = textAlpha.value
+                }
+            ) {
+                Text(
+                    if (ownerName.isNotBlank()) "Hello, $ownerName" else "Hello",
+                    color = theme.text,
+                    fontSize = 40.sp,
+                    fontWeight = FontWeight.Light
+                )
+                Spacer(Modifier.height(4.dp))
+                Text("Welcome back", color = theme.subText, fontSize = 16.sp, letterSpacing = 2.sp)
             }
         }
     }
