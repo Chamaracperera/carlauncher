@@ -23,7 +23,14 @@ android {
         release {
             optimization {
                 enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
+                // Include the launcher itself; otherwise this package is outside
+                // the configured optimization scope.
+                packageScope = setOf(
+                    "com.example.carlauncher.**",
+                    "androidx.**",
+                    "kotlin.**",
+                    "kotlinx.**"
+                )
             }
         }
     }
@@ -35,13 +42,6 @@ android {
         compose = true
     }
 
-    androidComponents {
-        onVariants { variant ->
-            variant.outputs.forEach { output ->
-                output.outputFileName.set("CarLauncher-${variant.name}.apk")
-            }
-        }
-    }
 }
 
 dependencies {
@@ -62,4 +62,13 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+}
+
+// Android Components is a top-level Gradle extension, not part of android { }.
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            output.outputFileName.set("CarLauncher-${variant.name}.apk")
+        }
+    }
 }

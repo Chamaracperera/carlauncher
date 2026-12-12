@@ -1,5 +1,6 @@
 package com.example.carlauncher
 
+import com.example.carlauncher.core.LauncherApp
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
